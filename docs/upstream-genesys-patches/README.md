@@ -36,6 +36,20 @@ since. Patch 8 changes no behaviour. Patches 9 and 5 do: 9 drops the USB reset o
 and 5 changes when the interrupt endpoint is read. Re-test in that order; both are
 self-contained and can be held back from a merge request without touching the rest.
 
+## Where these are posted
+
+Two merge requests against `sane-project/backends`, from the `cschalle/backends` fork:
+
+| MR | Branch | Patches |
+|---|---|---|
+| [!1059](https://gitlab.com/sane-project/backends/-/merge_requests/1059) | `opticfilm-8200i-se-parity` | 1-6, 8, 9 |
+| [!1060](https://gitlab.com/sane-project/backends/-/merge_requests/1060) | `opticfilm-8200i-se-infra-red` | the above, then 7 |
+
+The branches order the series as 1-6, 8, 9, 7, so that the parity branch stays an ancestor
+of the infra-red one and `--infra-red` remains a separate, later review. The files here
+keep their original numbering, because *The Fourth Channel* and work item #886 both refer
+to "patch 7" by that number. Either order applies to the same tree.
+
 ## Against `plustek8200i` as it stands now
 
 Four changes landed in this repository's backend after the patches were first posted.
