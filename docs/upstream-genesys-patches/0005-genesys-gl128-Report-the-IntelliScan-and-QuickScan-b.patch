@@ -1,7 +1,7 @@
-From ae604d2f5cf5f3e0a453b89efc4bab162aa2210b Mon Sep 17 00:00:00 2001
+From 6b53e1bfba2830a1f9515037315e0443b4c0198e Mon Sep 17 00:00:00 2001
 From: "Christian F.K. Schaller" <christian.schaller@gmail.com>
 Date: Wed, 21 Oct 2026 12:08:39 -0400
-Subject: [PATCH 5/7] genesys: gl128: Report the IntelliScan and QuickScan
+Subject: [PATCH 5/9] genesys: gl128: Report the IntelliScan and QuickScan
  buttons
 
 The scanner has two buttons on the front, IntelliScan and QuickScan.
@@ -13,13 +13,31 @@ options cannot miss one.
 
 Report them as the "scan" (QuickScan) and "extra" (IntelliScan) sensor
 options, as other genesys models report their buttons. A press is
-reported once, as a pulse in the button's value queue. Reading the
-options at open discards a press made while no one was listening.
+reported once, as a pulse in the button's value queue.
+
+Three things follow from the press being queued indefinitely, and all
+three were learned from running this panel through the out-of-tree
+plustek8200i backend:
+
+ - The first read of the endpoint is the one sane_open() makes, and
+   whatever it finds was pressed before any frontend was listening,
+   possibly hours ago. It is read out and dropped: delivered instead, it
+   would make opening the device look like a press, and a frontend that
+   acts on "scan" would start scanning on connect.
+ - A frontend reads one option per call, so a panel watching both
+   buttons asks twice in a row. One read of the endpoint answers both,
+   so reads are at least 50 ms apart; otherwise every poll of the panel
+   costs two blocking transfers.
+ - Nothing is polled while a scan is running -- on this handle or on
+   another one of the same device, which is how a frontend watches the
+   panel and scans at the same time. The carriage has the interface, and
+   the pulses already queued are still served.
 
 This needs a way to read the interrupt endpoint with a short timeout:
 add IUsbDevice::interrupt_read(), implemented with sanei_usb_read_int()
 and the test device's stub. sanei_usb has one timeout for all transfers,
-so UsbDevice sets 50 ms for the read and restores the 30 s default.
+so UsbDevice sets 50 ms for the read and restores the 30 s default, as
+gl646.cpp already does for its own short transfers.
 
 The packet values and behaviour are from measurements with the
 Plustek8200i backend. Checked here: the options appear as "scan" and
@@ -27,20 +45,48 @@ Plustek8200i backend. Checked here: the options appear as "scan" and
 A physical press has not yet been verified through genesys.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 ---
- backend/genesys/gl128.cpp           | 28 ++++++++++++++++++++++++++--
- backend/genesys/tables_model.cpp    |  4 ++++
- backend/genesys/test_usb_device.cpp | 10 ++++++++++
+ backend/genesys/device.h            |  8 ++++
+ backend/genesys/gl128.cpp           | 66 ++++++++++++++++++++++++++++-
+ backend/genesys/tables_model.cpp    |  4 ++
+ backend/genesys/test_usb_device.cpp | 10 +++++
  backend/genesys/test_usb_device.h   |  1 +
- backend/genesys/usb_device.cpp      | 13 +++++++++++++
- backend/genesys/usb_device.h        |  4 ++++
- 6 files changed, 58 insertions(+), 2 deletions(-)
+ backend/genesys/usb_device.cpp      | 13 ++++++
+ backend/genesys/usb_device.h        |  4 ++
+ 7 files changed, 104 insertions(+), 2 deletions(-)
 
+diff --git a/backend/genesys/device.h b/backend/genesys/device.h
+index 5f6b6c85f..59c5677a3 100644
+--- a/backend/genesys/device.h
++++ b/backend/genesys/device.h
+@@ -32,6 +32,7 @@
+ #include "usb_device.h"
+ #include "scanner_interface.h"
+ #include "utilities.h"
++#include <chrono>
+ #include <vector>
+ 
+ namespace genesys {
+@@ -300,6 +301,13 @@ struct Genesys_Device
+     bool lamp_warmup_pending = false;
+     bool lamp_boot_sequence_pending = false;
+ 
++    // front-panel buttons read from an interrupt endpoint (GL128): whether the endpoint has
++    // been read at all (the first read, from sane_open(), clears a press made while no
++    // frontend was listening) and when it was last read, so that a frontend reading one sensor
++    // option per call polls the hardware once for the lot
++    bool buttons_polled = false;
++    std::chrono::steady_clock::time_point last_button_poll = {};
++
+     // total bytes read sent to frontend
+     size_t total_bytes_read = 0;
+     // total bytes read to be sent to frontend
 diff --git a/backend/genesys/gl128.cpp b/backend/genesys/gl128.cpp
-index 47998b703..a0f1be849 100644
+index 1752f2c1e..0aec7623d 100644
 --- a/backend/genesys/gl128.cpp
 +++ b/backend/genesys/gl128.cpp
-@@ -2031,8 +2031,32 @@ SensorExposure CommandSetGl128::led_calibration(Genesys_Device* dev, const Genes
+@@ -2042,8 +2042,70 @@ SensorExposure CommandSetGl128::led_calibration(Genesys_Device* dev, const Genes
  void CommandSetGl128::update_hardware_sensors(struct Genesys_Scanner* s) const
  {
      DBG_HELPER(dbg);
@@ -51,23 +97,61 @@ index 47998b703..a0f1be849 100644
 +    // There is nothing on release or while the button is held, and the scanner keeps a press
 +    // queued until it is read, so polling cannot miss one. Each press is reported as a pulse.
 +    // The endpoint is silent without a press: wait only long enough for one packet (the
-+    // endpoint polls every 16 ms) and read what is queued.
++    // endpoint polls every 16 ms) and read what is queued. Other bits have never been seen and
++    // are not reported: a byte this panel cannot have sent is not a press we can name.
++    constexpr std::uint8_t BUTTON_QUICKSCAN = 0x40;
++    constexpr std::uint8_t BUTTON_INTELLISCAN = 0x08;
 +    constexpr int INTERRUPT_TIMEOUT_MS = 50;
 +    constexpr int MAX_PACKETS = 8;
++    // A frontend reads one option per call, so a panel watching both buttons asks twice in a
++    // row. One read of the endpoint answers both, and the second ask must not cost another
++    // blocking transfer.
++    constexpr auto POLL_INTERVAL = std::chrono::milliseconds(50);
++
++    auto* dev = s->dev;
++
++    // Leave the interface to the scan: the carriage has it, nothing is queued that waiting
++    // 50 ms would find, and the pulses already read are still there to serve. dev->read_active
++    // as well as s->scanning, since a frontend may watch the buttons on a second handle of the
++    // same device while scanning on the first.
++    if (s->scanning || dev->read_active) {
++        return;
++    }
++
++    const auto now = std::chrono::steady_clock::now();
++    if (dev->buttons_polled && now - dev->last_button_poll < POLL_INTERVAL) {
++        return;
++    }
++    dev->last_button_poll = now;
++
++    // The first poll is the one sane_open() makes. The scanner holds a press until someone
++    // reads it, so anything queued then was pressed while no frontend was listening, possibly
++    // hours ago: read the endpoint clear and drop what it gives, or opening the device would
++    // look like a button press and a frontend acting on "scan" would start scanning.
++    const bool discard = !dev->buttons_polled;
++    dev->buttons_polled = true;
++
 +    for (int i = 0; i < MAX_PACKETS; i++) {
 +        std::uint8_t packet = 0;
 +        std::size_t size = 1;
-+        if (!s->dev->interface->get_usb_device().interrupt_read(&packet, &size,
-+                                                                INTERRUPT_TIMEOUT_MS))
++        if (!dev->interface->get_usb_device().interrupt_read(&packet, &size,
++                                                             INTERRUPT_TIMEOUT_MS))
 +        {
 +            break;
 +        }
-+        DBG(DBG_info, "GL128: button packet 0x%02x\n", packet);
-+        if (packet & 0x40) {
++        if (size != 1) {
++            break;
++        }
++        DBG(DBG_info, "GL128: button packet 0x%02x%s\n", packet,
++            discard ? " (stale, discarded)" : "");
++        if (discard) {
++            continue;
++        }
++        if (packet & BUTTON_QUICKSCAN) {
 +            s->buttons[BUTTON_SCAN_SW].write(true);
 +            s->buttons[BUTTON_SCAN_SW].write(false);
 +        }
-+        if (packet & 0x08) {
++        if (packet & BUTTON_INTELLISCAN) {
 +            s->buttons[BUTTON_EXTRA_SW].write(true);
 +            s->buttons[BUTTON_EXTRA_SW].write(false);
 +        }

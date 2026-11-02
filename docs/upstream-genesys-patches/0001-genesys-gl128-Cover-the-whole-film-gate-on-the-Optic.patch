@@ -1,7 +1,7 @@
-From 78f0141d3fdd4f4aa456fa1fb93c78ec18745863 Mon Sep 17 00:00:00 2001
+From 4727400cadb2178735c1fec9c3848c39f1e64814 Mon Sep 17 00:00:00 2001
 From: "Christian F.K. Schaller" <christian.schaller@gmail.com>
 Date: Wed, 21 Oct 2026 11:50:46 -0400
-Subject: [PATCH 1/7] genesys: gl128: Cover the whole film gate on the
+Subject: [PATCH 1/9] genesys: gl128: Cover the whole film gate on the
  OpticFilm 8200i SE
 
 The default scan window clipped the film on the right-hand side and left

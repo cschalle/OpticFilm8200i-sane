@@ -1,7 +1,7 @@
-From f268a42c98694f4d9dca521d6e2d77d76f861c39 Mon Sep 17 00:00:00 2001
+From 6569587e6c84deee45341ae0c97e3f857923d8f4 Mon Sep 17 00:00:00 2001
 From: "Christian F.K. Schaller" <christian.schaller@gmail.com>
 Date: Wed, 21 Oct 2026 11:53:42 -0400
-Subject: [PATCH 3/7] genesys: gl128: Offer 8-bit output on the OpticFilm 8200i
+Subject: [PATCH 3/9] genesys: gl128: Offer 8-bit output on the OpticFilm 8200i
  SE
 
 The ASIC always delivers 16-bit samples, which is why the model only

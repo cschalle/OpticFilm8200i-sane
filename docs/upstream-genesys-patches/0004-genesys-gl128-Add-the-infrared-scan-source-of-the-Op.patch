@@ -1,7 +1,7 @@
-From f9974f390d093173d75505b49f8add6f6036e11e Mon Sep 17 00:00:00 2001
+From 7ca2a83c3a83030d39b543752266f859f51a1531 Mon Sep 17 00:00:00 2001
 From: "Christian F.K. Schaller" <christian.schaller@gmail.com>
 Date: Wed, 21 Oct 2026 11:57:37 -0400
-Subject: [PATCH 4/7] genesys: gl128: Add the infrared scan source of the
+Subject: [PATCH 4/9] genesys: gl128: Add the infrared scan source of the
  OpticFilm 8200i SE
 
 The scanner has an infrared LED that shows dust and scratches on film,
@@ -18,21 +18,40 @@ rewrites 0x37 from it, and is switched off again when a visible scan
 follows. The white lamp's warm-up wait is skipped for infrared. Gray
 uses the luminance of the three channels instead of one colour filter.
 
+Sharing the shading is what makes the plane usable, and is worth being
+explicit about. gl128_run_asic_shading() runs before every image pass
+under the illumination that pass will use, so an infrared pass reads its
+dark strip with lamp and LED off and its white strip through the open
+gate under infrared, and the table the ASIC then applies is a per-column
+infrared flat field. A frontend's dust detection thresholds on the
+spread of the infrared residual, and a per-column offset is not noise:
+it does not average away. The out-of-tree plustek8200i backend, which
+cannot enable the ASIC's correction on its infrared pass and divided the
+plane by a single scalar instead, measured a column pattern 9.5x the
+sensor's own noise (column-mean spread 0.0200 against 0.0021 for
+SilverFast's export of the same frame); it raised the residual's median
+absolute deviation from 0.008 to 0.023 and sank a 2-4 pixel speck from
+19 to 6.5 MAD, below the threshold. Correcting per column instead
+brought both back in line. gl128 gets that for free from the hardware
+table, and the new debug line names the illumination each table was
+measured under.
+
 Checked at 600 dpi on a colour negative: the infrared frame shows the
 same dust and scratches as the Plustek8200i backend's infrared scan, with
 median 55209 of 65535 after shading; a visible scan right after has the
 usual levels (lit gate 40733/55050/47112 at gain 0).
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 ---
- backend/genesys/gl128.cpp                 | 43 +++++++++++++++++++----
- backend/genesys/tables_model.cpp          |  4 +--
- backend/genesys/tables_sensor.cpp         | 26 ++++++++------
- testsuite/backend/genesys/tests_gl128.cpp | 30 ++++++++++++++--
- 4 files changed, 81 insertions(+), 22 deletions(-)
+ backend/genesys/gl128.cpp                 | 54 +++++++++++++++++---
+ backend/genesys/tables_model.cpp          |  4 +-
+ backend/genesys/tables_sensor.cpp         | 26 ++++++----
+ testsuite/backend/genesys/tests_gl128.cpp | 61 ++++++++++++++++++++++-
+ 4 files changed, 123 insertions(+), 22 deletions(-)
 
 diff --git a/backend/genesys/gl128.cpp b/backend/genesys/gl128.cpp
-index be2ca73a4..47998b703 100644
+index be2ca73a4..1752f2c1e 100644
 --- a/backend/genesys/gl128.cpp
 +++ b/backend/genesys/gl128.cpp
 @@ -342,23 +342,48 @@ int gl128_gain_code_for_level(float level, int fallback)
@@ -89,7 +108,29 @@ index be2ca73a4..47998b703 100644
  }
  
  // Lamp control pulses on 0x03, one write every 1.5 ms as in SilverFast's
-@@ -1116,7 +1141,8 @@ void gl128_run_asic_shading(Genesys_Device* dev, const Genesys_Sensor& sensor,
+@@ -1065,10 +1090,21 @@ std::vector<std::uint8_t> gl128_acquire_shading_strip(Genesys_Device* dev,
+ 
+ // ASIC shading for a colour scan: AFE probes, dark strip, unity table, lamp
+ // on, white strip, measured table. The carriage must be at home.
++// Runs before every image pass, under the illumination that pass will use: the lamp for a
++// visible scan, the infrared LED for an infrared one. The dark strip is read with both off and
++// the white strip through the open gate, so for an infrared pass the table the ASIC applies is a
++// per-column infrared flat field, measured on the same sensor columns the pass will read out.
++// That matters to a frontend: dust detection thresholds on the spread of the infrared residual,
++// and a per-column offset left in the plane does not average away. Correcting infrared with a
++// single scalar instead, as the out-of-tree plustek8200i backend did, left a column pattern nine
++// times the sensor's own noise and sank a 2-4 pixel speck from 19 to 6 times the residual's
++// median absolute deviation.
+ void gl128_run_asic_shading(Genesys_Device* dev, const Genesys_Sensor& sensor,
+                             const Gl128ShadingWindow& w)
+ {
+     DBG_HELPER(dbg);
++    DBG(DBG_info, "GL128 shading: %s illumination, %u columns\n",
++        gl128_is_infrared(dev) ? "infrared" : "visible", w.pixels);
+     Status st = gl128_read_status_reliable(dev);
+     if (!st.is_at_home) {
+         throw SaneException("GL128 ASIC shading: carriage is not at home. "
+@@ -1116,7 +1152,8 @@ void gl128_run_asic_shading(Genesys_Device* dev, const Genesys_Sensor& sensor,
      // switching on, as SilverFast) reads 0. Read stationary lamp-on strips
      // once a second until the brightest channel changes < 1% over three
      // readings (at least 5 s, at most 60 s).
@@ -99,7 +140,7 @@ index be2ca73a4..47998b703 100644
          gl128_lamp_on(dev);
          apply_fe(level_offs, t.lamp_gains);
          double prev = 0.0;
-@@ -2144,7 +2170,10 @@ ScanSession CommandSetGl128::calculate_scan_session(const Genesys_Device* dev,
+@@ -2144,7 +2181,10 @@ ScanSession CommandSetGl128::calculate_scan_session(const Genesys_Device* dev,
          session.params.channels = 3;
          session.params.scan_mode = ScanColorMode::COLOR_SINGLE_PASS;
      }
@@ -168,7 +209,7 @@ index 4c307cb6e..9982f9298 100644
      }
  
 diff --git a/testsuite/backend/genesys/tests_gl128.cpp b/testsuite/backend/genesys/tests_gl128.cpp
-index 299b00265..5f1da41f8 100644
+index 299b00265..f40c100a3 100644
 --- a/testsuite/backend/genesys/tests_gl128.cpp
 +++ b/testsuite/backend/genesys/tests_gl128.cpp
 @@ -112,14 +112,16 @@ unsigned column_step(unsigned dpi)
@@ -190,12 +231,13 @@ index 299b00265..5f1da41f8 100644
      std::vector<unsigned> expected = {
          7200, 3600, 2400, 1800, 1440, 1200, 900, 720, 600, 300, 150
      };
-@@ -142,6 +144,29 @@ void test_gl128_session_depth()
+@@ -142,6 +144,60 @@ void test_gl128_session_depth()
      }
  }
  
-+// The infrared scan has a sensor entry at every resolution, and its gray image
-+// is the luminance of the three channels rather than one colour filter.
++// The infrared scan has a sensor entry at every resolution, with the visible scan's geometry
++// and timing, and its gray image is the luminance of the three channels rather than one colour
++// filter.
 +void test_gl128_session_infrared()
 +{
 +    Gl128Fixture f;
@@ -208,19 +250,49 @@ index 299b00265..5f1da41f8 100644
 +                                                         ScanMethod::TRANSPARENCY_INFRARED);
 +        ASSERT_EQ(infrared.register_dpiset, visible.register_dpiset);
 +        ASSERT_EQ(infrared.exposure_lperiod, visible.exposure_lperiod);
++        // Same window and sampling: the two passes of one image have to land on the same film.
++        ASSERT_EQ(infrared.output_pixel_offset, visible.output_pixel_offset);
++        ASSERT_EQ(infrared.dummy_pixel, visible.dummy_pixel);
++        ASSERT_EQ(infrared.shading_resolution, visible.shading_resolution);
++        ASSERT_EQ(infrared.custom_regs.get_value(0xa5), visible.custom_regs.get_value(0xa5));
++        ASSERT_EQ(infrared.custom_regs.get_value(0xab), visible.custom_regs.get_value(0xab));
 +    }
++
++    // Both methods offer the same resolutions, which is what lets the infrared plane be
++    // delivered as the second frame of a visible scan (the --infra-red option).
++    const auto& model = opticfilm_8200i_se_model();
++    ASSERT_TRUE(model.has_method(ScanMethod::TRANSPARENCY_INFRARED));
++    const auto& visible_res = model.get_resolution_settings(ScanMethod::TRANSPARENCY);
++    const auto& infrared_res = model.get_resolution_settings(ScanMethod::TRANSPARENCY_INFRARED);
++    ASSERT_EQ(infrared_res.resolutions_x, visible_res.resolutions_x);
++    ASSERT_EQ(infrared_res.resolutions_y, visible_res.resolutions_y);
 +
 +    auto settings = make_settings(600, 0, 0, 10, 5, ScanColorMode::GRAY);
 +    settings.scan_method = ScanMethod::TRANSPARENCY_INFRARED;
 +    auto s = f.session(settings);
 +    ASSERT_TRUE(s.use_host_side_gray);
 +    ASSERT_TRUE(s.params.color_filter == ColorFilter::NONE);
++
++    // The infrared frame of a pair has to match the image frame pixel for pixel, so the session
++    // it builds must have the visible scan's geometry at every resolution.
++    for (unsigned dpi : { 300u, 600u, 1200u, 3600u }) {
++        auto visible_settings = make_settings(dpi, 0, 0, 10, 5);
++        auto infrared_settings = make_settings(dpi, 0, 0, 10, 5, ScanColorMode::GRAY);
++        infrared_settings.scan_method = ScanMethod::TRANSPARENCY_INFRARED;
++        auto vs = f.session(visible_settings);
++        auto is = f.session(infrared_settings);
++        ASSERT_EQ(is.params.pixels, vs.params.pixels);
++        ASSERT_EQ(is.params.lines, vs.params.lines);
++        ASSERT_EQ(is.params.startx, vs.params.startx);
++        ASSERT_EQ(is.params.starty, vs.params.starty);
++        ASSERT_EQ(is.output_line_count, vs.output_line_count);
++    }
 +}
 +
  // Width: the native span is a multiple of lcm(4, 2 * step) and at least the
  // requested width, so the output can be cropped to exactly the request.
  void test_gl128_session_width()
-@@ -239,6 +264,7 @@ void test_gl128()
+@@ -239,6 +295,7 @@ void test_gl128()
  
      test_gl128_model();
      test_gl128_session_depth();

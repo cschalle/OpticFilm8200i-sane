@@ -1,7 +1,7 @@
-From 8801c199b23e9bfe8a266553a91b25941e394dbc Mon Sep 17 00:00:00 2001
+From e31c3268d80179dac80bcd7cb341a4be67f8775b Mon Sep 17 00:00:00 2001
 From: "Christian F.K. Schaller" <christian.schaller@gmail.com>
 Date: Wed, 21 Oct 2026 12:08:45 -0400
-Subject: [PATCH 6/7] genesys: Document the OpticFilm 8200i SE improvements
+Subject: [PATCH 6/9] genesys: Document the OpticFilm 8200i SE improvements
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---

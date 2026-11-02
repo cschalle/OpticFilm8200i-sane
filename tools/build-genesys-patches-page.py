@@ -128,6 +128,8 @@ SUMMARY = {
     5: "IntelliScan and QuickScan as the sensor options <code>extra</code> and <code>scan</code>, read from the interrupt endpoint. A physical press has not been verified through genesys yet.",
     6: "The <code>genesys.desc</code> entry and a newsfragment.",
     7: "<code>--infra-red</code>: the standard option name. The image frame, then a gray frame of the same area from a second <code>sane_start</code>, with no cancel between.",
+    8: "Debug output only: the shading reference strip's median, its falloff across the gate, and how many column gains landed on the table's limits. For an infrared pass that table is the plane's whole flat field.",
+    9: "<code>sane_close</code> no longer resets the USB device of a GL128. The reset re-enumerated the scanner, so a frontend that listed the scanners and then opened one lost it. Not verified on the hardware yet.",
 }
 patch_rows = []
 for fn in sorted(f for f in os.listdir(PATCHES) if f.endswith(".patch")):
@@ -193,7 +195,7 @@ th:nth-child(2),th:nth-child(1){text-align:left}
   <h1>Upstream genesys, before and after</h1>
   <p class="lead">The same colour negative on the same OpticFilm 8200i (<code>07b3:1825</code>), scanned once with
   %(PU)s SANE (<code>genesys</code>, master <code>982deaef</code>) and once with the same driver with
-  %(PP)s <a href="https://github.com/cschalle/OpticFilm8200i-sane/tree/main/docs/upstream-genesys-patches">seven patches</a>
+  %(PP)s <a href="https://github.com/cschalle/OpticFilm8200i-sane/tree/main/docs/upstream-genesys-patches">%(npatches)s patches</a>
   applied. Both go through the identical negative conversion, so what you see differs only because the raw data differs.
   The patches bring genesys closer to the <a href="%(HP)sdrivers-comparison.html">plustek8200i backend</a> compared on the earlier page.</p>
 
@@ -322,7 +324,7 @@ frame 2:       format=GRAY  last_frame=1   864x640  depth=16   (second sane_star
   <div class="note"><b>How well do the frames line up?</b> At 3600&nbsp;dpi the scratches and dust in the infrared frame coincide with the visible ones to within 2&nbsp;pixels (0.015&nbsp;mm) in five regions of this scan (cross-correlation of the visible defects against the infrared defect map; vertical offsets &minus;0.3 to +0.6 pixel, horizontal &minus;0.9 to +1.8). The two frames are two passes of the carriage, and separate scans of this scanner repeat less well (about 0.1&nbsp;mm), so the man page tells frontends to verify the alignment rather than assume it.</div>
 
   <h2>6 &middot; The patches</h2>
-  <p class="sub">Seven patches against SANE master <code>982deaef</code>. Apply them with <code>git am docs/upstream-genesys-patches/*.patch</code>. Each is a separate commit; the series builds and passes upstream's genesys unit tests.</p>
+  <p class="sub">%(Npatches)s patches against SANE master <code>%(base)s</code>. Apply them with <code>git am docs/upstream-genesys-patches/*.patch</code>. Each is a separate commit. The scans on this page, and the build and unit-test run behind them, were made with the first seven, which are the ones that change what a scan contains.</p>
   <div class="card" style="padding:6px 8px"><table>
     <thead><tr><th>#</th><th>Patch</th><th>Lines</th><th></th></tr></thead>
     <tbody>%(patches)s</tbody></table></div>
@@ -338,7 +340,7 @@ frame 2:       format=GRAY  last_frame=1   864x640  depth=16   (second sane_star
   </ul>
 
   <footer>
-    <p><b>How this was made.</b> Same frame in the holder, scanned on 2026-10-21 with an OpticFilm 8200i (USB 07b3:1825). Upstream: SANE master <code>982deaef</code>, <code>genesys</code> only. Patched: the same tree with the seven patches (<code>%(lastcommit)s</code>). Both raw 16-bit scans went through the same <code>nv-cli render</code> negative conversion with each scan's own film-base estimate and no dust removal. The detail crops are aligned on the film's measured top-left corner. Margins are measured on the raw scans; the infrared frames come from a separate two-frame scan of the same frame. The page is built by <code>tools/build-genesys-patches-page.py</code>.</p>
+    <p><b>How this was made.</b> Same frame in the holder, scanned on 2026-10-21 with an OpticFilm 8200i (USB 07b3:1825). Upstream: SANE master <code>982deaef</code>, <code>genesys</code> only. Patched: the same tree with the first seven patches (<code>%(lastcommit)s</code>). Both raw 16-bit scans went through the same <code>nv-cli render</code> negative conversion with each scan's own film-base estimate and no dust removal. The detail crops are aligned on the film's measured top-left corner. Margins are measured on the raw scans; the infrared frames come from a separate two-frame scan of the same frame. The page is built by <code>tools/build-genesys-patches-page.py</code>.</p>
     <p><b>Where to go next.</b> The patches, the <a href="%(HP)sdrivers-comparison.html">earlier comparison</a> and the plustek8200i backend live in the
     <a href="https://github.com/cschalle/OpticFilm8200i-sane">OpticFilm8200i-sane repository</a>. Upstreaming is tracked in SANE backends
     <a href="https://gitlab.com/sane-project/backends/-/work_items/886">work item #886</a>.</p>
@@ -422,7 +424,12 @@ def wcell(i):
 
 place_d = lambda d: json.dumps({k: round(v, 4) for k, v in d.items()})
 lastcommit = "63d8cb16"
+# The series as it stands, not as it stood when the scans were made (see the footer).
+base = "f4bd0735"
+NUMBER = {7: ("Seven", "seven"), 8: ("Eight", "eight"), 9: ("Nine", "nine"), 10: ("Ten", "ten")}
+Npatches, npatches = NUMBER.get(len(patch_rows), (str(len(patch_rows)),) * 2)
 vals = dict(
+    base=base, Npatches=Npatches, npatches=npatches,
     STYLE=STYLE, HP=HP, PU=PU, PP=PP, overlays=overlays, ASPECT=ASPECT,
     bw=before["w"], bh=before["h"], aw=after["w"], ah=after["h"], ow=ours3600["w"], oh=ours3600["h"],
     m600u=margin_row(PU, "before_600"), m600p=margin_row(PP, "after_600"),

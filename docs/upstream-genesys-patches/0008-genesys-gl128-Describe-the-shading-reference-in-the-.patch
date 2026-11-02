@@ -1,0 +1,122 @@
+From 020c71c59ca4299da7f0342df56489685cfc5c57 Mon Sep 17 00:00:00 2001
+From: "Christian F.K. Schaller" <christian.schaller@gmail.com>
+Date: Mon, 2 Nov 2026 07:15:02 -0500
+Subject: [PATCH 8/9] genesys: gl128: Describe the shading reference in the log
+
+gl128_run_asic_shading() builds the dark and gain table the ASIC applies
+to every pass, and for an infrared pass that table is the only thing
+flat-fielding the plane. Nothing said whether it came out well. The
+existing line reports the white strip's min, mean and max per channel,
+which does not separate the lamp's falloff across the gate -- the thing
+the table is for -- from a handful of columns the strip could not
+describe at all.
+
+Report the strip's median and its falloff, and count the column gains
+that land on the table's limits (a factor of four either side of unity).
+A healthy strip has none: the lamp falls off towards the edges of the
+gate, and the infrared LED by about 29% on the unit measured, but not by
+four. A column that does reach a limit is one the reference missed -- a
+part of the gate the light does not get to, dust on the calibration
+path, a dead sensor column -- and it keeps its own level after
+correction. That matters most for infrared: a frontend finds dust by
+thresholding the spread of the plane, so such a column reads as a
+defect, and on this hardware a column pattern of 0.020 of full scale
+against 0.008 of pixel-to-pixel noise was enough to put a 2-4 pixel
+speck below a threshold that otherwise found it.
+
+Above 2% of the line the message goes out at DBG_error and names the
+illumination the strip was read under, so the two tables of an
+--infra-red image can be told apart in a log. The table is still used
+either way: correcting the rest of the line is better than correcting
+none of it, and refusing the scan over a few columns would be worse than
+the columns.
+
+No behaviour changes; this is debug output only.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ backend/genesys/gl128.cpp | 44 +++++++++++++++++++++++++++++++++++----
+ 1 file changed, 40 insertions(+), 4 deletions(-)
+
+diff --git a/backend/genesys/gl128.cpp b/backend/genesys/gl128.cpp
+index 0aec7623d..5371f85c2 100644
+--- a/backend/genesys/gl128.cpp
++++ b/backend/genesys/gl128.cpp
+@@ -905,6 +905,10 @@ constexpr unsigned GL128_SHADING_GAIN_UNITY = 0x2000;
+ constexpr unsigned GL128_SHADING_GAIN_TARGET = 0xFFFF;
+ constexpr unsigned GL128_SHADING_GAIN_MIN = GL128_SHADING_GAIN_UNITY / 4;
+ constexpr unsigned GL128_SHADING_GAIN_MAX = GL128_SHADING_GAIN_UNITY * 4;
++// Share of the column gains that may land on those limits before the reference strip is called
++// untrustworthy in the log. A healthy strip has none: the lamp and the infrared LED fall off
++// towards the edges of the gate, but not by the factor of four the limits allow.
++constexpr unsigned GL128_SHADING_GAIN_LIMIT_WARN_PCT = 2;
+ 
+ using Gl128Rgb = std::array<unsigned, 3>;
+ 
+@@ -1286,27 +1290,59 @@ void gl128_run_asic_shading(Genesys_Device* dev, const Genesys_Sensor& sensor,
+     auto white = gl128_average_columns_chunky(white_raw, w.pixels, GL128_SHADING_LINES);
+ 
+     std::vector<Gl128Rgb> gains(w.pixels);
++    unsigned at_gain_limit = 0;
+     for (unsigned x = 0; x < w.pixels; x++) {
+         for (int c = 0; c < 3; c++) {
+             gains[x][c] = gl128_shading_gain_for_white(white[x][c]);
++            if (gains[x][c] == GL128_SHADING_GAIN_MIN || gains[x][c] == GL128_SHADING_GAIN_MAX) {
++                at_gain_limit++;
++            }
+         }
+     }
+     DBG(DBG_info, "GL128 shading white0=(%u,%u,%u) gain0=(%u,%u,%u)\n",
+         white[0][0], white[0][1], white[0][2], gains[0][0], gains[0][1], gains[0][2]);
+     {
+-        // White strip per channel, and the columns whose raw level (white
+-        // plus the subtracted dark) is at the 16-bit ADC ceiling.
++        // White strip per channel: its spread across the gate (the falloff the table divides
++        // out), the columns whose raw level (white plus the subtracted dark) is at the 16-bit
++        // ADC ceiling, and how far the dimmest and brightest columns sit from the median. Read
++        // for an infrared pass this is the only description of the plane's flat field, which a
++        // frontend's dust detection depends on.
+         for (int c = 0; c < 3; c++) {
+             unsigned lo = 0xffff, hi = 0, at_ceiling = 0;
+             double sum = 0.0;
++            std::vector<unsigned> col(w.pixels);
+             for (unsigned x = 0; x < w.pixels; x++) {
+                 lo = std::min(lo, white[x][c]);
+                 hi = std::max(hi, white[x][c]);
+                 sum += white[x][c];
+                 at_ceiling += (white[x][c] + dark_flat[x][c] >= 65500) ? 1 : 0;
++                col[x] = white[x][c];
+             }
+-            DBG(DBG_info, "GL128 shading white ch%d min=%u mean=%.0f max=%u at_adc_ceiling=%u/%u\n",
+-                c, lo, sum / std::max(1u, w.pixels), hi, at_ceiling, w.pixels);
++            auto mid = col.begin() + col.size() / 2;
++            std::nth_element(col.begin(), mid, col.end());
++            const double median = std::max(1u, *mid);
++            DBG(DBG_info, "GL128 shading white ch%d min=%u mean=%.0f median=%.0f max=%u "
++                "falloff=%.1f%% at_adc_ceiling=%u/%u\n",
++                c, lo, sum / std::max(1u, w.pixels), median, hi,
++                100.0 * (1.0 - lo / std::max(1.0, static_cast<double>(hi))),
++                at_ceiling, w.pixels);
++        }
++
++        // A column whose gain lands on a limit is one the strip could not describe: a part of
++        // the gate the light does not reach, dust on the calibration path, a dead sensor
++        // column. The table is still used -- correcting the rest is better than correcting
++        // nothing -- but such a column keeps its own level after correction, and a frontend
++        // that finds dust by thresholding the spread of the infrared plane will read it as a
++        // defect. Say how many there were, so a unit where the reference is wrong can be
++        // recognised from a log instead of from the pictures.
++        const unsigned columns = w.pixels * 3;
++        if (at_gain_limit * 100 > columns * GL128_SHADING_GAIN_LIMIT_WARN_PCT) {
++            DBG(DBG_error, "GL128 shading: %u of %u column gains (%s illumination) landed on "
++                "the table's limit; the reference strip is not trustworthy\n",
++                at_gain_limit, columns, gl128_is_infrared(dev) ? "infrared" : "visible");
++        } else {
++            DBG(DBG_info, "GL128 shading: %u of %u column gains at the table's limit\n",
++                at_gain_limit, columns);
+         }
+     }
+     auto measured = gl128_pack_shading_table(dark_flat, gains, declared);
+-- 
+2.56.0
+

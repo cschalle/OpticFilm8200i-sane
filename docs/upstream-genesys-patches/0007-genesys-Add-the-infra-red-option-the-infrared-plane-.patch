@@ -1,7 +1,7 @@
-From 0d7471f58b236ebe850b6cfba2de2c00d5efa880 Mon Sep 17 00:00:00 2001
+From 9ce9d5aba900f1e1bc60470748f685fe7718882c Mon Sep 17 00:00:00 2001
 From: "Christian F.K. Schaller" <christian.schaller@gmail.com>
 Date: Wed, 21 Oct 2026 13:36:37 -0400
-Subject: [PATCH 7/7] genesys: Add the infra-red option: the infrared plane as
+Subject: [PATCH 7/9] genesys: Add the infra-red option: the infrared plane as
  a second frame
 
 Film scanners with an infrared method offer it as a separate scan source,
@@ -26,7 +26,14 @@ and the model offers the same resolutions for the infrared method, so the
 two frames always have the same geometry. The source value stays as it is
 for a standalone infrared scan. The man page gains an INFRARED section: the
 option, the frame sequence, that scanimage cannot save the second frame, the
-registration, the shading, and the films the plane cannot be used on.
+registration, the shading, the films the plane cannot be used on, and what
+the second pass costs in time.
+
+Both frames are streamed, so a frontend sees data and progress throughout
+each of them rather than stalling for the length of a pass. (The
+out-of-tree plustek8200i backend had to be rearranged to get that: it made
+the infrared pass inside the first sane_start() and reported nothing until
+the whole pass had been read.)
 
 Tested on a Plustek OpticFilm 8200i SE with a small libsane client:
  - 600 dpi, Color, 16 bit: frame 1 RGB 864x640 last_frame 0, frame 2 GRAY
@@ -42,12 +49,14 @@ Tested on a Plustek OpticFilm 8200i SE with a small libsane client:
 Other models have an infrared method but have not been tested.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
 ---
  backend/genesys/genesys.cpp                   | 99 ++++++++++++++++++-
  backend/genesys/genesys.h                     |  9 ++
- doc/sane-genesys.man                          | 50 ++++++++++
+ doc/descriptions/genesys.desc                 |  2 +-
+ doc/sane-genesys.man                          | 68 +++++++++++++
  .../genesys_infra_red_option.backend          |  1 +
- 4 files changed, 156 insertions(+), 3 deletions(-)
+ 5 files changed, 175 insertions(+), 4 deletions(-)
  create mode 100644 newsfragments/genesys_infra_red_option.backend
 
 diff --git a/backend/genesys/genesys.cpp b/backend/genesys/genesys.cpp
@@ -265,11 +274,24 @@ index 65b66e7bb..b2e83e6eb 100644
      std::string calibration_file;
      // Button states
      GenesysButton buttons[NUM_BUTTONS];
+diff --git a/doc/descriptions/genesys.desc b/doc/descriptions/genesys.desc
+index b95ebb56f..7280f63f5 100644
+--- a/doc/descriptions/genesys.desc
++++ b/doc/descriptions/genesys.desc
+@@ -75,7 +75,7 @@
+ :interface "USB"
+ :usbid "0x07b3" "0x1825"
+ :status :basic
+-:comment "GL128 based. 8- and 16-bit colour and gray transparency scans, regular and infrared, at 150-7200 dpi; IntelliScan and QuickScan buttons"
++:comment "GL128 based. 8- and 16-bit colour and gray transparency scans at 150-7200 dpi, the infrared plane as a scan source or as a second frame (--infra-red), IntelliScan and QuickScan buttons"
+ 
+ ; -----------------------------------------------------------------------------
+ 
 diff --git a/doc/sane-genesys.man b/doc/sane-genesys.man
-index b4767abb8..3327adc02 100644
+index b4767abb8..f335f9085 100644
 --- a/doc/sane-genesys.man
 +++ b/doc/sane-genesys.man
-@@ -67,6 +67,56 @@ one scanner is detected. In the case of several identical model, the file name w
+@@ -67,6 +67,74 @@ one scanner is detected. In the case of several identical model, the file name w
  of the logical USB device name. The expiration time manages the time a calibration is valid in cache.
  A value of -1 means forever, 0 means no cache.
  
@@ -297,7 +319,8 @@ index b4767abb8..3327adc02 100644
 +begins a new one. The option is inactive unless the source is "Transparency
 +Adapter" and the model offers the same resolutions for the infrared scan.
 +.PP
-+The infrared frame has the same size and bit depth as the image frame. It is a
++The infrared frame has the same resolution, area, pixel count, line count and bit
++depth as the image frame; it is never delivered scaled down. It is a
 +second pass, made after the first one, so it is registered to the image only as
 +well as the carriage returns to the same position. Measured on an OpticFilm 8200i
 +SE in one scan at 3600 dpi, scratches and dust in the infrared frame lined up with
@@ -309,6 +332,23 @@ index b4767abb8..3327adc02 100644
 +The plane is shading corrected, so that an empty gate reads near full scale. No
 +dust detection or repair is applied; that is left to the frontend. Higher values
 +mean more infrared transmitted.
++.PP
++On the OpticFilm 8200i SE the correction is per sensor column, from a dark strip
++and an open-gate strip read under the infrared LED before the pass, so a column's
++own sensitivity and the falloff of the LED across the gate are divided out. A
++frontend that detects dust by thresholding the spread of the plane can rely on
++that: a column pattern left in the plane is not noise and does not average away.
++On this hardware, corrected by a single scalar instead, it measured 0.020 of full
++scale against 0.008 for the sensor's own pixel-to-pixel spread, which was enough
++to put a 2-4 pixel speck below a detection threshold that otherwise found it.
++.PP
++Both frames are delivered as they are scanned, so
++.BR sane_read ()
++returns data throughout and a frontend can show progress for each of them. The
++second pass repeats the calibration and the positioning feed, so it costs about
++as much time as the image pass: an image with
++.B \-\-infra\-red
++takes roughly twice as long as one without.
 +.TP
 +.B \-\-source "Transparency Adapter Infrared"
 +A scan of the infrared plane alone, delivered as one gray image, with no relation

@@ -1,0 +1,71 @@
+From f847fc5350e697f6a58f8c0a29f780796a2fa21c Mon Sep 17 00:00:00 2001
+From: "Christian F.K. Schaller" <christian.schaller@gmail.com>
+Date: Mon, 2 Nov 2026 07:18:14 -0500
+Subject: [PATCH 9/9] genesys: Do not reset the USB device of a GL128 on close
+
+sane_close() ends with sanei_usb_reset(), which is libusb_reset_device():
+"we need this to avoid these ASIC getting stuck in bulk writes". On the
+Plustek OpticFilm 8200i SE the reset is itself the problem. The device
+comes back from it with different descriptors, so the kernel logs
+"device firmware changed", gives it a new USB address, and its product
+strings are gone; a frontend that lists the scanners, opens each in turn
+to read its options and closes it again -- which is what a GUI's device
+picker does -- loses the device it has just looked at.
+
+Seen with Negative Vibes' probe on 2026-10-16, which opens every device
+that is not a webcam: after it had opened the genesys entry for this
+scanner, the kernel logged the firmware change and the new address, and
+the scanner no longer identified itself. It is recorded as risk R10 in
+that project's design notes, where the cause was put down to open; it is
+close.
+
+Skip the reset for GL128. Nothing is stuck by then: close waits for the
+head to park, enables power saving and switches the lamp off, all of
+which go through the control endpoint, and gl128's cancel path has
+already stopped the scan engine. clear_halt() still runs. The other
+ASICs are untouched, since what the comment warns about was presumably
+observed on one of them.
+
+Not verified on the hardware yet: the next probe of the scanner through
+genesys should be checked for the kernel message and for the product
+strings surviving a close.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+---
+ backend/genesys/genesys.cpp                           | 11 +++++++++--
+ .../genesys_gl128_no_usb_reset_on_close.backend       |  1 +
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+ create mode 100644 newsfragments/genesys_gl128_no_usb_reset_on_close.backend
+
+diff --git a/backend/genesys/genesys.cpp b/backend/genesys/genesys.cpp
+index 34a1407ad..d98ec22da 100644
+--- a/backend/genesys/genesys.cpp
++++ b/backend/genesys/genesys.cpp
+@@ -5625,8 +5625,15 @@ sane_close_impl(SANE_Handle handle)
+ 
+     catch_all_exceptions(__func__, [&](){ dev->interface->get_usb_device().clear_halt(); });
+ 
+-    // we need this to avoid these ASIC getting stuck in bulk writes
+-    catch_all_exceptions(__func__, [&](){ dev->interface->get_usb_device().reset(); });
++    // we need this to avoid these ASIC getting stuck in bulk writes. Not on GL128: the device
++    // comes back from a USB reset with different descriptors, so the kernel logs "device
++    // firmware changed", gives it a new address and loses its product strings, and a frontend
++    // that lists the scanners and then opens one finds the device it just closed gone. By this
++    // point the scan engine has been stopped, the head parked and power saving enabled, so
++    // there is no stuck bulk write to clear.
++    if (dev->model->asic_type != AsicType::GL128) {
++        catch_all_exceptions(__func__, [&](){ dev->interface->get_usb_device().reset(); });
++    }
+ 
+     // not freeing dev because it's in the dev list
+     catch_all_exceptions(__func__, [&](){ dev->interface->get_usb_device().close(); });
+diff --git a/newsfragments/genesys_gl128_no_usb_reset_on_close.backend b/newsfragments/genesys_gl128_no_usb_reset_on_close.backend
+new file mode 100644
+index 000000000..0f9700dd8
+--- /dev/null
++++ b/newsfragments/genesys_gl128_no_usb_reset_on_close.backend
+@@ -0,0 +1 @@
++genesys: Do not reset the USB device when closing a GL128 scanner (Plustek OpticFilm 8200i SE): the reset re-enumerated the device, so a frontend that listed the scanners and then opened one could no longer find it.
+-- 
+2.56.0
+
